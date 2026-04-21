@@ -6,6 +6,10 @@ Dokumen ini menjelaskan implementasi fitur realtime chat pada project saat ini, 
 2. Menggunakan kontrak API yang sama pada client lain (non Next.js).
 3. Memigrasikan API server ke Golang tanpa mengubah perilaku bisnis inti.
 
+Template OpenAPI YAML:
+
+1. `docs/openapi-chat.yaml`
+
 ## 1) Arsitektur Ringkas
 
 Komponen saat ini:
@@ -407,6 +411,35 @@ Endpoint minimum di Go:
    2. harus muncul realtime di customer.
 6. Uji authorization:
    1. customer lain tidak boleh subscribe order yang bukan miliknya.
+
+## 11) Rekomendasi API Tambahan (Setelah Parity Baseline)
+
+Endpoint di bawah ini tidak wajib untuk parity awal, tetapi direkomendasikan saat backend dipisah ke Go dan masuk fase production:
+
+1. `GET /api/chat/orders/{orderId}`
+   1. Ambil detail order tunggal untuk validasi akses dan metadata room.
+2. `POST /api/chat/orders/{orderId}/close`
+   1. Menutup room chat (status `closed`) agar frontdesk bisa memproses antrian dengan lifecycle yang jelas.
+3. `GET /api/chat/messages?orderId=...&cursor=...&limit=...`
+   1. Ubah list message ke pagination cursor untuk histori panjang.
+4. `POST /api/chat/messages/{messageId}/read`
+   1. Read receipt minimal untuk analitik SLA dan UX inbox.
+5. `GET /api/chat/orders?frontdeskId=...&cursor=...&limit=...`
+   1. Pagination inbox frontdesk agar efisien saat order aktif sangat banyak.
+6. `GET /api/chat/health/realtime`
+   1. Health endpoint untuk verifikasi konektivitas ke Soketi + kredensial.
+
+Rekomendasi kontrak teknis:
+
+1. Standarkan error payload: `code`, `message`, `details`, `requestId`.
+2. Gunakan auth JWT/Bearer untuk endpoint bisnis, sementara `/api/chat/auth` tetap dipakai khusus channel signing.
+3. Tambahkan idempotency key di `POST /api/chat/send` untuk mencegah duplicate send saat retry jaringan.
+4. Simpan `clientMessageId` dari client agar dedup lintas device dan lintas retry konsisten.
+5. Tambahkan observability:
+   1. structured logging
+   2. trace id
+   3. metrics publish event success/failure
+6. Buat versioning sejak awal, misal `/api/v1/chat/...`, agar migrasi contract berikutnya lebih aman.
 
 ---
 

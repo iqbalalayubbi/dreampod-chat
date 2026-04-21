@@ -1,0 +1,448 @@
+openapi: 3.1.0
+info:
+  title: Dreampod Realtime Chat API
+  version: 1.0.0
+  description: |
+    Template OpenAPI untuk implementasi chat realtime customer-frontdesk.
+    Dokumen ini mengikuti perilaku endpoint yang berjalan saat ini pada Next.js Route Handler.
+servers:
+  - url: http://localhost:3001
+    description: Local development
+  - url: https://api.example.com
+    description: Production (contoh)
+tags:
+  - name: Chat Session
+  - name: Chat Orders
+  - name: Chat Messages
+  - name: Chat Realtime Auth
+paths:
+  /api/chat/customer-session:
+    post:
+      tags:
+        - Chat Session
+      summary: Create new customer chat session
+      description: |
+        Membuat sesi customer baru (orderId, roomId, customerId) dan mengaitkan ke frontdesk.
+        Side effect realtime: publish event `order.created` ke channel `private-frontdesk-{frontdeskId}`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCustomerSessionRequest"
+            examples:
+              default:
+                value:
+                  frontdeskId: FD-1
+      responses:
+        "200":
+          description: Customer session berhasil dibuat
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderRoomLinkResponse"
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                internalError:
+                  value:
+                    error: internal error
+
+  /api/chat/orders:
+    get:
+      tags:
+        - Chat Orders
+      summary: List active orders by frontdesk
+      parameters:
+        - in: query
+          name: frontdeskId
+          required: true
+          schema:
+            type: string
+          example: FD-1
+      responses:
+        "200":
+          description: List order aktif
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderRoomLinkListResponse"
+        "400":
+          description: Query frontdeskId tidak ada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                missingFrontdeskId:
+                  value:
+                    error: frontdeskId required
+
+  /api/chat/messages:
+    get:
+      tags:
+        - Chat Messages
+      summary: List messages by orderId
+      parameters:
+        - in: query
+          name: orderId
+          required: true
+          schema:
+            type: string
+          example: ORD-1003
+      responses:
+        "200":
+          description: Riwayat pesan untuk orderId
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatMessageListResponse"
+        "400":
+          description: Query orderId tidak ada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                missingOrderId:
+                  value:
+                    error: orderId required
+
+  /api/chat/send:
+    post:
+      tags:
+        - Chat Messages
+      summary: Send message
+      description: |
+        Simpan pesan lalu publish event realtime:
+        - `message.sent` ke channel `private-order-{orderId}`
+        - `order.message` ke channel `private-frontdesk-{frontdeskId}`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+      responses:
+        "200":
+          description: Pesan berhasil dikirim
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatMessageResponse"
+        "400":
+          description: Payload tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidPayload:
+                  value:
+                    error: invalid payload
+        "404":
+          description: Order tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                orderNotFound:
+                  value:
+                    error: ORDER_NOT_FOUND
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                internalError:
+                  value:
+                    error: internal error
+
+  /api/chat/auth:
+    post:
+      tags:
+        - Chat Realtime Auth
+      summary: Authorize private channel for Pusher/Soketi
+      description: |
+        Endpoint auth private channel.
+        Menerima body dari pusher-js dalam bentuk form-urlencoded, multipart/form-data, atau JSON.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RealtimeAuthRequest"
+            examples:
+              jsonExample:
+                value:
+                  socket_id: "1234.5678"
+                  channel_name: private-order-ORD-1003
+                  user_id: CUS-3
+                  role: customer
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/RealtimeAuthRequest"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/RealtimeAuthRequest"
+      responses:
+        "200":
+          description: Auth signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PusherAuthResponse"
+        "400":
+          description: Payload atau channel tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidAuthPayload:
+                  value:
+                    error: INVALID_AUTH_PAYLOAD
+                missingAuthFields:
+                  value:
+                    error: MISSING_AUTH_FIELDS
+                invalidChannel:
+                  value:
+                    error: INVALID_CHANNEL
+        "403":
+          description: User tidak berhak subscribe channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                forbidden:
+                  value:
+                    error: FORBIDDEN
+        "404":
+          description: Order tidak ditemukan (khusus private-order-{orderId})
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                orderNotFound:
+                  value:
+                    error: ORDER_NOT_FOUND
+
+components:
+  schemas:
+    SenderType:
+      type: string
+      enum:
+        - customer
+        - frontdesk
+
+    RoleType:
+      type: string
+      enum:
+        - customer
+        - frontdesk
+
+    OrderStatus:
+      type: string
+      enum:
+        - active
+        - closed
+
+    OrderRoomLink:
+      type: object
+      required:
+        - orderId
+        - roomId
+        - customerId
+        - frontdeskId
+        - status
+      properties:
+        orderId:
+          type: string
+          example: ORD-1003
+        roomId:
+          type: string
+          example: ROOM-103
+        customerId:
+          type: string
+          example: CUS-3
+        frontdeskId:
+          type: string
+          example: FD-1
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+
+    ChatMessage:
+      type: object
+      required:
+        - id
+        - orderId
+        - roomId
+        - senderType
+        - senderId
+        - text
+        - createdAt
+      properties:
+        id:
+          type: string
+          example: YVGh9u6aX8x5pY-4E9A2D
+        orderId:
+          type: string
+          example: ORD-1003
+        roomId:
+          type: string
+          example: ROOM-103
+        senderType:
+          $ref: "#/components/schemas/SenderType"
+        senderId:
+          type: string
+          example: CUS-3
+        text:
+          type: string
+          example: Halo frontdesk
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-04-21T10:00:00.000Z"
+
+    CreateCustomerSessionRequest:
+      type: object
+      properties:
+        frontdeskId:
+          type: string
+          default: FD-1
+          example: FD-1
+
+    SendMessageRequest:
+      type: object
+      required:
+        - orderId
+        - senderType
+        - senderId
+        - text
+      properties:
+        orderId:
+          type: string
+          example: ORD-1003
+        senderType:
+          $ref: "#/components/schemas/SenderType"
+        senderId:
+          type: string
+          example: CUS-3
+        text:
+          type: string
+          minLength: 1
+          example: Halo frontdesk
+
+    RealtimeAuthRequest:
+      type: object
+      required:
+        - socket_id
+        - channel_name
+      properties:
+        socket_id:
+          type: string
+          example: "1234.5678"
+        channel_name:
+          type: string
+          description: private-order-{orderId} atau private-frontdesk-{frontdeskId}
+          example: private-order-ORD-1003
+        user_id:
+          type: string
+          example: CUS-3
+        role:
+          $ref: "#/components/schemas/RoleType"
+
+    OrderRoomLinkResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/OrderRoomLink"
+
+    OrderRoomLinkListResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderRoomLink"
+
+    ChatMessageResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ChatMessage"
+
+    ChatMessageListResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+
+    PusherAuthResponse:
+      type: object
+      required:
+        - auth
+      properties:
+        auth:
+          type: string
+          example: app-key:generated-signature
+        channel_data:
+          type: string
+          description: Opsional, dipakai jika implementasi presence channel.
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          example: invalid payload
+
+x-realtime-contract:
+  channels:
+    - name: private-order-{orderId}
+      events:
+        - name: message.sent
+          payload:
+            $ref: "#/components/schemas/ChatMessage"
+    - name: private-frontdesk-{frontdeskId}
+      events:
+        - name: order.created
+          payload:
+            type: object
+            properties:
+              order:
+                $ref: "#/components/schemas/OrderRoomLink"
+            required:
+              - order
+        - name: order.message
+          payload:
+            type: object
+            properties:
+              order:
+                $ref: "#/components/schemas/OrderRoomLink"
+              message:
+                $ref: "#/components/schemas/ChatMessage"
+            required:
+              - order
+              - message
