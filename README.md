@@ -42,12 +42,21 @@ NEXT_PUBLIC_CHAT_API_MODE=local
 
 ```env
 PUSHER_APP_ID=app-id
-PUSHER_KEY=app-key
-PUSHER_SECRET=app-secret
+# Accepts either naming convention (Go migration uses APP_KEY/APP_SECRET):
+PUSHER_APP_KEY=app-key     # preferred (Go migration naming)
+PUSHER_KEY=app-key         # legacy fallback — used if PUSHER_APP_KEY is absent
+PUSHER_APP_SECRET=app-secret  # preferred (Go migration naming)
+PUSHER_SECRET=app-secret      # legacy fallback — used if PUSHER_APP_SECRET is absent
 PUSHER_HOST=your-soketi-host
 PUSHER_PORT=443
 PUSHER_SCHEME=https
 ```
+
+> **Fallback behaviour:** if any of `PUSHER_APP_ID`, `PUSHER_APP_KEY`/`PUSHER_KEY`,
+> `PUSHER_APP_SECRET`/`PUSHER_SECRET`, or `PUSHER_HOST` are missing, the server
+> logs a warning at startup and realtime events are skipped. REST endpoints
+> (`/api/chat/customer-session`, `/api/chat/send`) still return successful
+> responses — realtime delivery is best-effort and non-blocking.
 
 ## Chat API Mode
 

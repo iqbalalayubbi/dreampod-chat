@@ -19,17 +19,28 @@ export async function POST(req: NextRequest) {
 
     const msg = createMessage({ orderId, senderType, senderId, text });
 
-    await Promise.all([
-      pusherServer.trigger(orderChannel(orderId), "message.sent", msg),
-      pusherServer.trigger(
-        frontdeskChannel(order.frontdeskId),
-        "order.message",
-        {
-          order,
-          message: msg,
-        },
-      ),
-    ]);
+    // Best-effort realtime delivery: a misconfigured or unavailable Soketi
+    // server must not prevent the message from being persisted and returned.
+    try {
+      await Promise.all([
+        pusherServer.trigger(orderChannel(orderId), "message.sent", msg),
+        pusherServer.trigger(
+          frontdeskChannel(order.frontdeskId),
+          "order.message",
+          {
+            order,
+            message: msg,
+          },
+        ),
+      ]);
+    } catch (realtimeError) {
+      console.warn(
+        "[send] Realtime trigger failed (non-fatal):",
+        realtimeError instanceof Error
+          ? realtimeError.message
+          : realtimeError,
+      );
+    }
 
     return NextResponse.json({ data: msg });
   } catch (error) {
