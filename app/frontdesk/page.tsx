@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Pusher from "pusher-js";
 import styles from "./page.module.css";
+import { fetchMessages, sendMessage, getChatApiMode, type ChatMessage as Msg } from "@/lib/chat-api-client";
+import { createRealtimeClient, chatPodChannel } from "@/lib/realtime-client";
+import { EVENTS } from "@/lib/realtime-events";
 
 type Order = {
   orderId: string;
@@ -10,15 +12,6 @@ type Order = {
   customerId: string;
   frontdeskId: string;
   status: string;
-};
-
-type Msg = {
-  id: string;
-  orderId: string;
-  senderType: "customer" | "frontdesk";
-  senderId: string;
-  text: string;
-  createdAt: string;
 };
 
 type OrderCreatedEvent = {
@@ -88,30 +81,17 @@ export default function FrontdeskPage() {
   }, [frontdeskId]);
 
   useEffect(() => {
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      wsHost: process.env.NEXT_PUBLIC_PUSHER_HOST,
-      wsPort: Number(process.env.NEXT_PUBLIC_PUSHER_PORT || 80),
-      wssPort: Number(process.env.NEXT_PUBLIC_PUSHER_PORT || 443),
-      forceTLS: (process.env.NEXT_PUBLIC_PUSHER_SCHEME || "https") === "https",
-      enabledTransports: ["ws", "wss"],
-      cluster: "",
-      channelAuthorization: {
-        endpoint: "/api/chat/auth",
-        transport: "ajax",
-        params: { user_id: frontdeskId, role: "frontdesk" },
-      },
-    });
-
-    const inboxChannel = `private-frontdesk-${frontdeskId}`;
+    const pusher = createRealtimeClient({ userId: frontdeskId, role: "frontdesk" });
+    const inboxChannel = chatPodChannel(frontdeskId);
     const ch = pusher.subscribe(inboxChannel);
 
-    ch.bind("order.created", (event: OrderCreatedEvent) => {
+    ch.bind(EVENTS.ORDER_CREATED, (event: OrderCreatedEvent) => {
       if (!event?.order) return;
       setOrders((prev) => upsertOrder(prev, event.order));
       setActiveOrderId((current) => current || event.order.orderId);
     });
 
-    ch.bind("order.message", (event: OrderMessageEvent) => {
+    ch.bind(EVENTS.ORDER_MESSAGE, (event: OrderMessageEvent) => {
       if (!event?.order || !event?.message) return;
 
       setOrders((prev) => upsertOrder(prev, event.order));
@@ -125,6 +105,17 @@ export default function FrontdeskPage() {
       setActiveOrderId((current) => current || event.order.orderId);
     });
 
+    // In go mode also bind the generic chat.message.created event
+    if (getChatApiMode() === "go") {
+      ch.bind(EVENTS.MESSAGE_CREATED, (msg: Msg) => {
+        if (!msg?.id) return;
+        setMessages((prev) => ({
+          ...prev,
+          [msg.orderId]: appendUnique(prev[msg.orderId] || [], msg),
+        }));
+      });
+    }
+
     return () => {
       ch.unbind_all();
       pusher.unsubscribe(inboxChannel);
@@ -134,12 +125,13 @@ export default function FrontdeskPage() {
 
   useEffect(() => {
     if (!activeOrderId) return;
-    fetch(`/api/chat/messages?orderId=${activeOrderId}`)
-      .then((r) => r.json())
-      .then((r) => {
-        setMessages((prev) => ({ ...prev, [activeOrderId]: r.data || [] }));
-      });
-  }, [activeOrderId]);
+    const activeOrder = orders.find((o) => o.orderId === activeOrderId);
+    fetchMessages(activeOrder?.roomId ?? "", activeOrderId)
+      .then((msgs) => {
+        setMessages((prev) => ({ ...prev, [activeOrderId]: msgs }));
+      })
+      .catch((err) => console.error("Failed to fetch messages:", err));
+  }, [activeOrderId, orders]);
 
   const activeOrder = useMemo(
     () => orders.find((o) => o.orderId === activeOrderId),
@@ -152,28 +144,23 @@ export default function FrontdeskPage() {
   }, [activeMessages]);
 
   async function send() {
-    if (!text.trim() || !activeOrderId || sending) return;
+    if (!text.trim() || !activeOrderId || !activeOrder || sending) return;
     setSending(true);
     try {
-      const res = await fetch("/api/chat/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orderId: activeOrderId,
-          senderType: "frontdesk",
-          senderId: frontdeskId,
-          text,
-        }),
+      const msg = await sendMessage({
+        roomId: activeOrder.roomId,
+        orderId: activeOrderId,
+        senderType: "frontdesk",
+        senderId: frontdeskId,
+        text,
       });
-      const payload = await res.json().catch(() => null);
-      if (res.ok && payload?.data) {
-        const msg = payload.data as Msg;
-        setMessages((prev) => ({
-          ...prev,
-          [msg.orderId]: appendUnique(prev[msg.orderId] || [], msg),
-        }));
-        setText("");
-      }
+      setMessages((prev) => ({
+        ...prev,
+        [msg.orderId]: appendUnique(prev[msg.orderId] || [], msg),
+      }));
+      setText("");
+    } catch (err) {
+      console.error("Failed to send message:", err);
     } finally {
       setSending(false);
     }

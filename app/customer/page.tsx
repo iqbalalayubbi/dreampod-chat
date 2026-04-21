@@ -1,18 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Pusher from "pusher-js";
 import styles from "./page.module.css";
-
-type Msg = {
-  id: string;
-  orderId: string;
-  roomId: string;
-  senderType: "customer" | "frontdesk";
-  senderId: string;
-  text: string;
-  createdAt: string;
-};
+import { fetchMessages, sendMessage, getChatApiMode, type ChatMessage as Msg } from "@/lib/chat-api-client";
+import { createRealtimeClient, chatRoomChannel } from "@/lib/realtime-client";
+import { EVENTS } from "@/lib/realtime-events";
 
 type CustomerSession = {
   orderId: string;
@@ -56,8 +48,8 @@ export default function CustomerPage() {
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const channelName = useMemo(
-    () => (orderId ? `private-order-${orderId}` : ""),
-    [orderId],
+    () => (orderId ? chatRoomChannel(orderId, roomId) : ""),
+    [orderId, roomId],
   );
 
   const createSession = useCallback(async () => {
@@ -87,30 +79,20 @@ export default function CustomerPage() {
 
   useEffect(() => {
     if (!orderId) return;
-    fetch(`/api/chat/messages?orderId=${orderId}`)
-      .then((r) => r.json())
-      .then((r) => setMessages(r.data || []));
-  }, [orderId]);
+    fetchMessages(roomId, orderId)
+      .then((msgs) => setMessages(msgs))
+      .catch((err) => console.error("Failed to fetch messages:", err));
+  }, [orderId, roomId]);
 
   useEffect(() => {
     if (!channelName || !customerId) return;
 
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY!, {
-      wsHost: process.env.NEXT_PUBLIC_PUSHER_HOST,
-      wsPort: Number(process.env.NEXT_PUBLIC_PUSHER_PORT || 80),
-      wssPort: Number(process.env.NEXT_PUBLIC_PUSHER_PORT || 443),
-      forceTLS: (process.env.NEXT_PUBLIC_PUSHER_SCHEME || "https") === "https",
-      enabledTransports: ["ws", "wss"],
-      cluster: "",
-      channelAuthorization: {
-        endpoint: "/api/chat/auth",
-        transport: "ajax",
-        params: { user_id: customerId, role: "customer" },
-      },
-    });
+    const pusher = createRealtimeClient({ userId: customerId, role: "customer" });
+    const messageEvent =
+      getChatApiMode() === "go" ? EVENTS.MESSAGE_CREATED : EVENTS.MESSAGE_SENT;
 
     const ch = pusher.subscribe(channelName);
-    ch.bind("message.sent", (data: Msg) => {
+    ch.bind(messageEvent, (data: Msg) => {
       setMessages((prev) => appendUnique(prev, data));
     });
 
@@ -129,22 +111,15 @@ export default function CustomerPage() {
     if (!text.trim() || !orderId || !customerId || sending) return;
     setSending(true);
     try {
-      const res = await fetch("/api/chat/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orderId,
-          senderType: "customer",
-          senderId: customerId,
-          text,
-        }),
+      const msg = await sendMessage({
+        roomId,
+        orderId,
+        senderType: "customer",
+        senderId: customerId,
+        text,
       });
-      const payload = await res.json().catch(() => null);
-      console.log("Send message response:");
-      if (res.ok && payload?.data) {
-        setMessages((prev) => appendUnique(prev, payload.data as Msg));
-        setText("");
-      }
+      setMessages((prev) => appendUnique(prev, msg));
+      setText("");
     } catch (err) {
       console.error("Failed to send message:", err);
     } finally {

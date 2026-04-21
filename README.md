@@ -1,36 +1,129 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Dreampod Chat
+
+Real-time chat simulation for a hotel booking app — customer ↔ frontdesk via **Soketi (Pusher protocol)**.
 
 ## Getting Started
 
-First, run the development server:
-
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000):
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- `/customer` — Customer chat view
+- `/frontdesk` — Frontdesk inbox
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Environment Variables
+
+Copy the template below to `.env.local` and fill in your values.
+
+### Soketi / Pusher connection (client-side)
+
+```env
+NEXT_PUBLIC_PUSHER_KEY=app-key
+NEXT_PUBLIC_PUSHER_HOST=your-soketi-host
+NEXT_PUBLIC_PUSHER_PORT=443
+NEXT_PUBLIC_PUSHER_SCHEME=https
+```
+
+### Go backend integration (client-side)
+
+```env
+# Base URL of the Go API, e.g. https://api.example.com
+NEXT_PUBLIC_API_BASE_URL=
+
+# "local" (default) — use Next.js mock routes
+# "go"              — use Go backend at NEXT_PUBLIC_API_BASE_URL/v1/chats
+NEXT_PUBLIC_CHAT_API_MODE=local
+```
+
+### Soketi / Pusher server credentials (server-side, never exposed to browser)
+
+```env
+PUSHER_APP_ID=app-id
+PUSHER_KEY=app-key
+PUSHER_SECRET=app-secret
+PUSHER_HOST=your-soketi-host
+PUSHER_PORT=443
+PUSHER_SCHEME=https
+```
+
+## Chat API Mode
+
+| `NEXT_PUBLIC_CHAT_API_MODE` | Messages endpoint | Auth endpoint |
+|---|---|---|
+| `local` (default) | `POST /api/chat/send`, `GET /api/chat/messages` | `/api/chat/auth` |
+| `go` | `POST /v1/chats/:roomId/messages`, `GET /v1/chats/:roomId/messages` | `{API_BASE_URL}/chats/realtime/auth` |
+
+In `go` mode an `Authorization: Bearer <token>` header is injected automatically from `localStorage.auth_token` or `sessionStorage.auth_token`.
+
+## Architecture
+
+```
+lib/
+  chat-api-client.ts   # Typed API wrapper — local + Go, bearer token, error normalization
+  realtime-client.ts   # Pusher factory — mode-aware auth + channel name helpers
+  realtime-events.ts   # Event constants, dedupe set, reconnect binding
+  channel.ts           # Low-level channel name helpers (server-side)
+  mock-store.ts        # In-memory store for local simulation
+  pusher-server.ts     # Pusher server SDK instance
+
+app/
+  api/chat/            # Next.js API routes (local mode)
+  customer/page.tsx    # Customer chat UI
+  frontdesk/page.tsx   # Frontdesk inbox UI
+```
+
+## Channel Namespaces
+
+| Mode | Room channel | Pod/Frontdesk channel |
+|---|---|---|
+| local | `private-order-{orderId}` | `private-frontdesk-{frontdeskId}` |
+| go | `private-chat.room.{roomId}` | `private-chat.pod.{podId}` |
+
+Presence variants (Go mode): `presence-chat.room.{roomId}`, `presence-chat.pod.{podId}`
+
+## Migration Rollout Checklist
+
+Phase 1 ✅ — Message list + send migrated:
+
+- [x] `GET /v1/chats/:roomId/messages` — fetch message history
+- [x] `POST /v1/chats/:roomId/messages` — send message
+- [x] Realtime auth via `{API_BASE_URL}/chats/realtime/auth` (go mode)
+- [x] Channel names updated to `private-chat.room.*` and `private-chat.pod.*`
+- [x] `NEXT_PUBLIC_CHAT_API_MODE` feature flag — backward-compatible local mode unchanged
+
+Phase 2 — Room/order list:
+
+- [ ] `GET /v1/chats?pod_id=&page=&size=` — replace `/api/chat/orders`
+- [ ] `GET /v1/chats/:roomId` — replace inline order detail lookups
+
+Phase 3 — Session + signals:
+
+- [ ] `GET /v1/chats/orders/:orderId` — order detail fetch
+- [ ] `POST /v1/chats/:roomId/signals` — typing indicators
+- [ ] `POST /v1/chats/pods/:podId/presence` — pod presence tracking
+
+Phase 4 — Production hardening:
+
+- [ ] Persistent auth token storage (JWT/session)
+- [ ] Pagination for messages (`before_id` / `limit`)
+- [ ] Read receipts (`chat.message.read` event)
+- [ ] Unread badge (`chat.unread.updated` event)
+- [ ] Reconnect soft-refetch (use `bindReconnect` from `lib/realtime-events.ts`)
+
+## QA Scenarios
+
+1. Open `/customer` and `/frontdesk` in two tabs.
+2. Customer session auto-created; frontdesk list updates in real time.
+3. Send message from customer → appears instantly in both tabs.
+4. Reply from frontdesk → appears instantly in both tabs.
+5. Refresh customer tab → history loads correctly.
+6. Set `NEXT_PUBLIC_CHAT_API_MODE=go` and repeat with Go backend running.
 
 ## Learn More
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- [Next.js docs](https://nextjs.org/docs)
+- [Soketi docs](https://docs.soketi.app)
+- [docs/realtime-chat-handover.md](docs/realtime-chat-handover.md) — full API/realtime contract
