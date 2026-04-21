@@ -19,8 +19,9 @@ Pola event:
 
 1. Client kirim pesan ke `POST /api/chat/send`
 2. Server simpan pesan ke store
-3. Server trigger event `message.sent` ke private channel order: `private-order-{orderId}`
-4. Semua subscriber channel tersebut menerima event realtime
+3. Server trigger event `message.sent` ke channel order: `private-order-{orderId}`
+4. Server trigger event inbox frontdesk (`order.message`) ke channel: `private-frontdesk-{frontdeskId}`
+5. Saat customer session baru dibuat, server trigger `order.created` ke `private-frontdesk-{frontdeskId}`
 
 ## 2) Entitas Data Utama
 
@@ -59,7 +60,7 @@ Catatan implementasi saat ini:
 
 ### 3.1 Channel naming
 
-Format channel:
+Format channel order (room chat):
 
 ```txt
 private-order-{orderId}
@@ -71,15 +72,33 @@ Contoh:
 private-order-ORD-1003
 ```
 
+Format channel inbox frontdesk:
+
+```txt
+private-frontdesk-{frontdeskId}
+```
+
+Contoh:
+
+```txt
+private-frontdesk-FD-1
+```
+
 ### 3.2 Event naming
 
 Event yang dipublish server:
 
 ```txt
 message.sent
+order.created
+order.message
 ```
 
-Payload event = objek `ChatMessage`.
+Payload event:
+
+1. `message.sent` => objek `ChatMessage`
+2. `order.created` => `{ order: OrderRoomLink }`
+3. `order.message` => `{ order: OrderRoomLink, message: ChatMessage }`
 
 ### 3.3 Private channel authorization
 
@@ -106,6 +125,7 @@ Aturan authorization:
 1. Channel wajib cocok pola `private-order-(.+)`.
 2. `role=customer` hanya boleh join jika `user_id === order.customerId`.
 3. `role=frontdesk` hanya boleh join jika `user_id === order.frontdeskId`.
+4. Channel `private-frontdesk-(.+)` hanya boleh di-join oleh role `frontdesk` dengan `user_id` yang sama dengan `frontdeskId` di channel.
 
 ## 4) API Contract
 
@@ -140,6 +160,10 @@ Success response:
   }
 }
 ```
+
+Side effect realtime:
+
+1. Trigger `order.created` ke `private-frontdesk-{frontdeskId}`.
 
 ## 4.2 Get active orders for frontdesk
 
@@ -225,7 +249,8 @@ Validation:
 Behavior:
 
 1. Simpan message.
-2. Trigger realtime ke `private-order-{orderId}` event `message.sent`.
+2. Trigger realtime `message.sent` ke `private-order-{orderId}`.
+3. Trigger realtime `order.message` ke `private-frontdesk-{frontdeskId}`.
 
 Response:
 
@@ -296,15 +321,17 @@ Referensi implementasi: `app/frontdesk/page.tsx`.
 
 Alur:
 
-1. Polling order aktif `GET /api/chat/orders?frontdeskId=...` setiap 3 detik.
-2. Subscribe realtime ke semua order aktif (`private-order-{orderId}` per order).
-3. Ketika order aktif dipilih, fetch histori awal:
+1. Fetch order aktif sekali saat mount atau saat `frontdeskId` berubah:
+   1. `GET /api/chat/orders?frontdeskId=...`
+2. Subscribe channel inbox realtime frontdesk:
+   1. `private-frontdesk-{frontdeskId}`
+3. Saat event `order.created`, update list order secara realtime (tanpa polling interval).
+4. Saat event `order.message`, update list inbox dan cache pesan per order secara realtime.
+5. Ketika order aktif dipilih, fetch histori awal:
    1. `GET /api/chat/messages?orderId={activeOrderId}`
-4. Saat frontdesk kirim pesan:
+6. Saat frontdesk kirim pesan:
    1. `POST /api/chat/send`
    2. Append ke state lokal (dedup id).
-5. Saat event realtime `message.sent` diterima untuk order tertentu:
-   1. append ke bucket `messages[orderId]`.
 
 ## 7) Environment Variables
 
@@ -336,8 +363,11 @@ Jika API dipindah ke Golang dan client dipisah dari Next.js:
 1. Pertahankan kontrak endpoint + payload yang sama agar client tidak perlu dirombak besar.
 2. Pertahankan format channel:
    1. `private-order-{orderId}`
+   2. `private-frontdesk-{frontdeskId}`
 3. Pertahankan event:
    1. `message.sent`
+   2. `order.created`
+   3. `order.message`
 4. Pastikan auth endpoint Go menerima body form-urlencoded dari pusher-js (`socket_id`, `channel_name`, dst).
 5. Store message/order wajib persistent (PostgreSQL/MySQL) menggantikan in-memory mock.
 6. Untuk scale horizontal, gunakan pub/sub (Redis/NATS/Kafka) jika event dipublish dari beberapa instance API.
@@ -368,6 +398,7 @@ Endpoint minimum di Go:
 1. Buka 1 tab customer, pastikan session baru tercipta.
 2. Buka 1 tab frontdesk dengan `frontdeskId` yang sesuai.
 3. Pastikan order customer muncul di list frontdesk.
+   1. Tanpa menunggu polling interval.
 4. Kirim pesan dari customer:
    1. harus muncul langsung di customer.
    2. harus muncul realtime di frontdesk.

@@ -21,27 +21,23 @@ type Msg = {
   createdAt: string;
 };
 
+type OrderCreatedEvent = {
+  order: Order;
+};
+
+type OrderMessageEvent = {
+  order: Order;
+  message: Msg;
+};
+
 function appendUnique(prev: Msg[], next: Msg) {
   if (prev.some((m) => m.id === next.id)) return prev;
   return [...prev, next];
 }
 
-function areOrdersEqual(a: Order[], b: Order[]) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const left = a[i];
-    const right = b[i];
-    if (
-      left.orderId !== right.orderId ||
-      left.roomId !== right.roomId ||
-      left.customerId !== right.customerId ||
-      left.frontdeskId !== right.frontdeskId ||
-      left.status !== right.status
-    ) {
-      return false;
-    }
-  }
-  return true;
+function upsertOrder(prev: Order[], next: Order) {
+  const rest = prev.filter((o) => o.orderId !== next.orderId);
+  return [next, ...rest];
 }
 
 function formatTime(value: string) {
@@ -73,31 +69,21 @@ export default function FrontdeskPage() {
 
   useEffect(() => {
     let alive = true;
+    setOrders([]);
+    setMessages({});
+    setActiveOrderId("");
 
-    const loadOrders = () => {
-      fetch(`/api/chat/orders?frontdeskId=${frontdeskId}`)
-        .then((r) => r.json())
-        .then((r) => {
-          if (!alive) return;
-
-          const nextOrders: Order[] = r.data || [];
-          setOrders((current) => {
-            if (areOrdersEqual(current, nextOrders)) return current;
-            return nextOrders;
-          });
-          setActiveOrderId((current) => {
-            const hasActive = nextOrders.some((o) => o.orderId === current);
-            return hasActive ? current : (nextOrders[0]?.orderId || "");
-          });
-        });
-    };
-
-    loadOrders();
-    const timer = window.setInterval(loadOrders, 3000);
+    fetch(`/api/chat/orders?frontdeskId=${frontdeskId}`)
+      .then((r) => r.json())
+      .then((r) => {
+        if (!alive) return;
+        const nextOrders: Order[] = r.data || [];
+        setOrders(nextOrders);
+        setActiveOrderId((current) => current || nextOrders[0]?.orderId || "");
+      });
 
     return () => {
       alive = false;
-      window.clearInterval(timer);
     };
   }, [frontdeskId]);
 
@@ -116,26 +102,35 @@ export default function FrontdeskPage() {
       },
     });
 
-    const channels = orders.map((o) => {
-      const chName = `private-order-${o.orderId}`;
-      const ch = pusher.subscribe(chName);
-      ch.bind("message.sent", (msg: Msg) => {
-        setMessages((prev) => ({
-          ...prev,
-          [msg.orderId]: appendUnique(prev[msg.orderId] || [], msg),
-        }));
-      });
-      return { ch, chName };
+    const inboxChannel = `private-frontdesk-${frontdeskId}`;
+    const ch = pusher.subscribe(inboxChannel);
+
+    ch.bind("order.created", (event: OrderCreatedEvent) => {
+      if (!event?.order) return;
+      setOrders((prev) => upsertOrder(prev, event.order));
+      setActiveOrderId((current) => current || event.order.orderId);
+    });
+
+    ch.bind("order.message", (event: OrderMessageEvent) => {
+      if (!event?.order || !event?.message) return;
+
+      setOrders((prev) => upsertOrder(prev, event.order));
+      setMessages((prev) => ({
+        ...prev,
+        [event.order.orderId]: appendUnique(
+          prev[event.order.orderId] || [],
+          event.message,
+        ),
+      }));
+      setActiveOrderId((current) => current || event.order.orderId);
     });
 
     return () => {
-      channels.forEach(({ ch, chName }) => {
-        ch.unbind_all();
-        pusher.unsubscribe(chName);
-      });
+      ch.unbind_all();
+      pusher.unsubscribe(inboxChannel);
       pusher.disconnect();
     };
-  }, [orders, frontdeskId]);
+  }, [frontdeskId]);
 
   useEffect(() => {
     if (!activeOrderId) return;

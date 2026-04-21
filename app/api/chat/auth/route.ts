@@ -42,23 +42,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "MISSING_AUTH_FIELDS" }, { status: 400 });
   }
 
-  const match = channel.match(/^private-order-(.+)$/);
-  if (!match)
-    return NextResponse.json({ error: "INVALID_CHANNEL" }, { status: 400 });
+  const orderMatch = channel.match(/^private-order-(.+)$/);
+  if (orderMatch) {
+    const orderId = orderMatch[1];
+    const order = getOrder(orderId);
+    if (!order)
+      return NextResponse.json({ error: "ORDER_NOT_FOUND" }, { status: 404 });
 
-  const orderId = match[1];
-  const order = getOrder(orderId);
-  if (!order)
-    return NextResponse.json({ error: "ORDER_NOT_FOUND" }, { status: 404 });
+    if (role === "customer" && userId !== order.customerId) {
+      return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+    }
+    if (role === "frontdesk" && userId !== order.frontdeskId) {
+      return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+    }
 
-  // auth sederhana simulasi
-  if (role === "customer" && userId !== order.customerId) {
-    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+    const authResponse = pusherServer.authorizeChannel(socketId, channel);
+    return NextResponse.json(authResponse);
   }
-  if (role === "frontdesk" && userId !== order.frontdeskId) {
-    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
+  const frontdeskMatch = channel.match(/^private-frontdesk-(.+)$/);
+  if (frontdeskMatch) {
+    const frontdeskId = frontdeskMatch[1];
+    if (role !== "frontdesk" || userId !== frontdeskId) {
+      return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+    }
+
+    const authResponse = pusherServer.authorizeChannel(socketId, channel);
+    return NextResponse.json(authResponse);
   }
 
-  const authResponse = pusherServer.authorizeChannel(socketId, channel);
-  return NextResponse.json(authResponse);
+  return NextResponse.json({ error: "INVALID_CHANNEL" }, { status: 400 });
 }

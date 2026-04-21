@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createMessage } from "@/lib/mock-store";
+import { createMessage, getOrder } from "@/lib/mock-store";
 import { pusherServer } from "@/lib/pusher-server";
-import { orderChannel } from "@/lib/channel";
+import { frontdeskChannel, orderChannel } from "@/lib/channel";
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,9 +12,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "invalid payload" }, { status: 400 });
     }
 
+    const order = getOrder(orderId);
+    if (!order) {
+      return NextResponse.json({ error: "ORDER_NOT_FOUND" }, { status: 404 });
+    }
+
     const msg = createMessage({ orderId, senderType, senderId, text });
 
-    await pusherServer.trigger(orderChannel(orderId), "message.sent", msg);
+    await Promise.all([
+      pusherServer.trigger(orderChannel(orderId), "message.sent", msg),
+      pusherServer.trigger(
+        frontdeskChannel(order.frontdeskId),
+        "order.message",
+        {
+          order,
+          message: msg,
+        },
+      ),
+    ]);
 
     return NextResponse.json({ data: msg });
   } catch (error) {
